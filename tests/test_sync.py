@@ -24,6 +24,9 @@ class SyncTests(unittest.TestCase):
         self.posts = self.project / 'content/posts'
         self.posts.mkdir(parents=True)
         (self.posts / 'post.md').write_text('Original post')
+        self.archived = self.project / 'content/archived'
+        self.archived.mkdir()
+        (self.archived / '_index.md').write_text('---\ntitle: Archived\n---\n')
         (self.project / 'settings.txt').write_text('Original settings')
         self.git('add', '.')
         self.git('commit', '-m', 'Initial blog')
@@ -53,6 +56,15 @@ class SyncTests(unittest.TestCase):
         before = self.git('rev-parse', 'HEAD')
         self.sync()
         self.assertEqual(self.git('rev-parse', 'HEAD'), before)
+
+    def test_archived_posts_and_images_are_included(self):
+        (self.archived / 'old.md').write_text('Archived post')
+        (self.archived / 'image.png').write_bytes(b'archived image')
+        (self.project / 'settings.txt').write_text('Unrelated edit')
+        self.sync()
+        self.assertEqual(self.git('show', 'origin/main:content/archived/old.md'), 'Archived post')
+        self.assertEqual(self.git('show', 'origin/main:content/archived/image.png'), 'archived image')
+        self.assertEqual(self.git('show', 'origin/main:settings.txt'), 'Original settings')
 
     def test_existing_unpushed_commit_is_pushed(self):
         (self.posts / 'post.md').write_text('Previously committed update')

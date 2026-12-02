@@ -26,7 +26,10 @@ a:focus-visible, button:focus-visible { outline: 2px solid currentColor; outline
 .wordmark img { display: block; width: 48px; height: 48px; mix-blend-mode: multiply; }
 :root[data-theme="dark"] .wordmark img { filter: invert(1); mix-blend-mode: screen; }
 #theme-toggle { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; border: 0; background: transparent; color: var(--text); cursor: pointer; }
-h1 { font-size: 26px; line-height: 1.3; margin: 0 0 20px; }
+h1, .entries-heading { font-size: 26px; line-height: 1.3; margin: 0 0 20px; }
+.social-links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 32px; }
+.social-links a { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; }
+.social-links svg { display: block; width: 22px; height: 22px; }
 .entries { padding-left: 24px; margin: 0; }
 .entries li { margin: 8px 0; }
 .post-header { margin-bottom: 28px; }

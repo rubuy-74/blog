@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from blog import export
+from blog import DEFAULT_SOURCE, export
 
 
 class ExportTests(unittest.TestCase):
@@ -22,6 +22,8 @@ class ExportTests(unittest.TestCase):
     def write(self, name, text):
         if name.endswith('.md'):
             name = 'published/' + name
+        elif not name.startswith('img/'):
+            name = 'img/' + name
         path = self.source / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -126,7 +128,8 @@ class ExportTests(unittest.TestCase):
         self.write('post.md', '![[../private.png]]')
         with self.assertRaisesRegex(ValueError, 'not found'):
             self.run_export()
-        (self.source / 'leaked.png').symlink_to(outside)
+        (self.source / 'img').mkdir()
+        (self.source / 'img/leaked.png').symlink_to(outside)
         with self.assertRaisesRegex(ValueError, 'Symlinks outside'):
             self.run_export()
 
@@ -158,25 +161,26 @@ class ExportTests(unittest.TestCase):
     def test_only_published_notes_are_exported_with_shared_images(self):
         self.write('post.md', '![[shared.png|170]]')
         self.write('img/shared.png', 'image')
-        (self.source / 'drafts').mkdir()
-        (self.source / 'drafts/private.md').write_text('Private draft with ![[missing.png]]')
+        (self.source / 'draft').mkdir()
+        (self.source / 'draft/private.md').write_text('Private draft with ![[missing.png]]')
+        (self.source / 'draft/broken.md').symlink_to(self.root / 'missing.md')
         (self.source / 'root.md').write_text('Not published')
         self.assertEqual(self.run_export(), {'posts': 1, 'images': 1})
         self.assertEqual([p.name for p in (self.project / 'content/posts').iterdir()], ['post'])
         self.assertIn('width="170"', self.post())
 
-    def test_moving_last_post_to_drafts_clears_export(self):
+    def test_moving_last_post_to_draft_clears_export(self):
         note = self.write('post.md', 'Published')
         self.run_export()
-        (self.source / 'drafts').mkdir()
-        note.rename(self.source / 'drafts/post.md')
+        (self.source / 'draft').mkdir()
+        note.rename(self.source / 'draft/post.md')
         self.assertEqual(self.run_export()['posts'], 0)
         self.assertEqual(list((self.project / 'content/posts').iterdir()), [])
 
     def test_wikilinks_cannot_publish_drafts(self):
-        self.write('post.md', '[[../drafts/private]]')
-        (self.source / 'drafts').mkdir()
-        (self.source / 'drafts/private.md').write_text('Private')
+        self.write('post.md', '[[../draft/private]]')
+        (self.source / 'draft').mkdir()
+        (self.source / 'draft/private.md').write_text('Private')
         with self.assertRaisesRegex(ValueError, 'not found'):
             self.run_export()
 
@@ -193,23 +197,114 @@ class ExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Published folder must exist'):
             self.run_export()
 
-    def test_referenced_vault_root_images_are_supported_without_publishing_other_notes(self):
+    def test_vault_root_images_are_no_longer_exported(self):
         (self.root / '.obsidian').mkdir()
         image = self.root / 'pasted.png'
         image.write_bytes(b'original bytes')
         (self.root / 'unused.png').write_bytes(b'not referenced')
         (self.root / 'private.md').write_text('Private note')
         self.write('post.md', '![[pasted.png|170]]')
-        self.assertEqual(self.run_export(), {'posts': 1, 'images': 1})
-        self.assertIn('src="images/vault/pasted.png"', self.post())
-        destination = self.project / 'content/posts/post/images/vault/pasted.png'
-        self.assertEqual(destination.read_bytes(), image.read_bytes())
-        self.assertFalse(destination.with_name('unused.png').exists())
+        with self.assertRaisesRegex(ValueError, 'not found'):
+            self.run_export()
 
     def test_parent_images_are_not_allowed_without_detected_vault(self):
         (self.root / 'pasted.png').write_bytes(b'private bytes')
         self.write('post.md', '![[pasted.png]]')
         with self.assertRaisesRegex(ValueError, 'not found'):
+            self.run_export()
+
+    def test_default_source_uses_new_vault_blog_folder(self):
+        self.assertEqual(DEFAULT_SOURCE, Path.home() / 'Documents/rubem-vault/blog')
+
+    def test_html_images_preserve_layout_and_copy_centralized_images(self):
+        markup = '<div class="image-row"><img src="img/screen%20one.png" width="170" height="340" alt="A &amp; B" loading="lazy"> <img src=\'../img/second.jpeg\' width="170"></div>'
+        original = self.write('post.md', markup)
+        image = self.write('img/screen one.png', 'image bytes')
+        self.write('img/second.jpeg', 'second image')
+        self.assertEqual(self.run_export(), {'posts': 1, 'images': 2})
+        content = self.post()
+        self.assertIn('src="images/img/screen%20one.png" width="170" height="340"', content)
+        self.assertIn("src='images/img/second.jpeg' width=\"170\"", content)
+        self.assertIn('alt="A &amp; B" loading="lazy"', content)
+        self.assertEqual(content.count('<div class="image-row">'), 1)
+        self.assertEqual(original.read_text(), markup)
+        self.assertEqual((self.project / 'content/posts/post/images/img/screen one.png').read_bytes(), image.read_bytes())
+
+    def test_html_external_images_and_code_examples_are_unchanged(self):
+        markup = '<img src="https://example.com/remote.png" width="170">\n\n`<img src="missing.png">`\n\n```html\n<img src="also-missing.png">\n```\n'
+        self.write('post.md', markup)
+        self.assertEqual(self.run_export()['images'], 0)
+        external, code = markup.split('\n\n', 1)
+        self.assertIn(external, self.post())
+        self.assertIn(code, self.post())
+
+    def test_missing_html_image_keeps_previous_export(self):
+        note = self.write('post.md', 'Good content')
+        self.run_export()
+        before = self.post()
+        note.write_text('<img src="img/missing.png">')
+        with self.assertRaisesRegex(ValueError, 'not found'):
+            self.run_export()
+        self.assertEqual(self.post(), before)
+
+    def test_draft_images_are_not_copied(self):
+        (self.source / 'draft').mkdir()
+        (self.source / 'draft/private.png').write_bytes(b'private')
+        self.write('post.md', '![[../draft/private.png]]')
+        with self.assertRaisesRegex(ValueError, 'not found'):
+            self.run_export()
+
+    def test_archived_notes_have_separate_urls_and_shared_images(self):
+        self.write('post.md', '[[../archived/post|Older post]]')
+        archive = self.source / 'archived'
+        archive.mkdir()
+        note = archive / 'post.md'
+        note.write_text('![Screenshot](../img/old%20screen.png)\n\n[[../published/post|Current post]]')
+        image = self.write('img/old screen.png', 'original image bytes')
+        original = note.read_bytes()
+        self.assertEqual(self.run_export(), {'posts': 2, 'images': 1})
+        bundle = self.project / 'content/archived/post'
+        content = (bundle / 'index.md').read_text()
+        self.assertIn('src="images/img/old%20screen.png"', content)
+        self.assertIn('[Current post](/posts/post/)', content)
+        self.assertIn('[Older post](/archived/post/)', self.post())
+        self.assertEqual((bundle / 'images/img/old screen.png').read_bytes(), image.read_bytes())
+        self.assertEqual(note.read_bytes(), original)
+
+    def test_broken_archive_keeps_both_previous_sections(self):
+        self.write('post.md', 'Published version')
+        archive = self.source / 'archived'
+        archive.mkdir()
+        note = archive / 'old.md'
+        note.write_text('Archived version')
+        self.run_export()
+        note.write_text('![[missing.png]]')
+        self.write('post.md', 'Updated version')
+        with self.assertRaisesRegex(ValueError, 'not found'):
+            self.run_export()
+        self.assertIn('Published version', self.post())
+        self.assertIn('Archived version', (self.project / 'content/archived/old/index.md').read_text())
+
+    def test_moving_published_note_to_archive_removes_old_output(self):
+        note = self.write('post.md', 'Old post')
+        self.run_export()
+        archive = self.source / 'archived'
+        archive.mkdir()
+        note.rename(archive / note.name)
+        self.run_export()
+        self.assertFalse((self.project / 'content/posts/post').exists())
+        self.assertTrue((self.project / 'content/archived/post/index.md').exists())
+        (archive / note.name).unlink()
+        self.run_export()
+        self.assertFalse((self.project / 'content/archived/post').exists())
+
+    def test_archived_notes_cannot_symlink_to_drafts(self):
+        archive = self.source / 'archived'
+        archive.mkdir()
+        private = self.source / 'private.md'
+        private.write_text('Private')
+        (archive / 'leak.md').symlink_to(private)
+        with self.assertRaisesRegex(ValueError, 'outside archived/'):
             self.run_export()
 
 

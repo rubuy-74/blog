@@ -3,6 +3,7 @@ title: "paper tinder"
 date: 2026-11-06
 ---
 
+
 **TLDR;** I had a bunch of papers to analyze and was annoyed about the number of clicks that I had to do for one simple analysis. So I created a little app for classifying the papers
 
 project link: https://github.com/rubuy-74/paper-tinder

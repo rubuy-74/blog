@@ -8,6 +8,7 @@ date: 2026-11-06
 <div class="image-row"><img src="images/img/Pasted%20image%2020261106230004.png" alt="Pasted image 20261106230004" loading="lazy" decoding="async"></div>
 
 
+
 project link: https://github.com/rubuy-74/deslop
 
 I saw the annoucement of Jev on twitter a few weeks (months ago now probably) and I really thought it was going to change a lot of things, apparently I was being too optmistic (prove me wrong).

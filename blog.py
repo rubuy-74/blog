@@ -19,7 +19,7 @@ from urllib.parse import quote, unquote, urlsplit
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_SOURCE = Path('/home/rubem/Downloads/rubem/personal')
+DEFAULT_SOURCE = Path.home() / 'Documents/rubem-vault/blog'
 HUGO_VERSION = '0.147.9'
 IMAGE_TYPES = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif', '.bmp'}
 
@@ -38,24 +38,26 @@ def export(source, project=ROOT):
     published = source / 'published'
     if not published.is_dir() or published.is_symlink():
         raise ValueError(f'Published folder must exist and not be a symlink: {published}')
-    files = sorted(p for p in source.rglob('*')
-                   if p.is_file() and not any(part.startswith('.') for part in p.relative_to(source).parts))
+    archived = source / 'archived'
+    if archived.is_symlink():
+        raise ValueError(f'Archived folder must not be a symlink: {archived}')
+    sections = {published: 'posts', archived: 'archived'}
+    files = sorted(p for folder in (*sections, source / 'img') for p in folder.rglob('*')
+                    if p.is_file() and not any(part.startswith('.') for part in p.relative_to(source).parts))
     for path in files:
         if not path.resolve().is_relative_to(source):
             raise ValueError(f'Symlinks outside the publishing folder are not allowed: {path}')
-    # Obsidian saves pasted images at the vault root unless configured otherwise.
-    vault = source.parent
-    if (vault / '.obsidian').is_dir():
-        files += sorted(p for p in vault.iterdir()
-                        if p.is_file() and p.suffix.lower() in IMAGE_TYPES
-                        and not p.name.startswith('.') and p.resolve().parent == vault)
-    notes = [p for p in files if p.suffix.lower() == '.md' and p.is_relative_to(published)]
+    notes = [p for p in files if p.suffix.lower() == '.md'
+             and any(p.is_relative_to(folder) for folder in sections)]
+    note_folders = {note: next(folder for folder in sections if note.is_relative_to(folder)) for note in notes}
     for note in notes:
-        if not note.resolve().is_relative_to(published):
-            raise ValueError(f'Published notes cannot link to files outside published/: {note}')
+        folder = note_folders[note]
+        if not note.resolve().is_relative_to(folder):
+            raise ValueError(f'Notes cannot link to files outside {folder.name}/: {note}')
     note_urls = {}
     for note in notes:
-        url = '/posts/' + slug(note.relative_to(published).with_suffix('').as_posix().replace('/', '-')) + '/'
+        folder = note_folders[note]
+        url = '/' + sections[folder] + '/' + slug(note.relative_to(folder).with_suffix('').as_posix().replace('/', '-')) + '/'
         if url in note_urls.values():
             raise ValueError(f'Conflicting post URL: {url}')
         note_urls[note] = url
@@ -68,7 +70,7 @@ def export(source, project=ROOT):
 
     def resolve(target, note, candidates=files):
         target = unquote(target).strip()
-        for path in (note.parent / target, published / target, source / target):
+        for path in (note.parent / target, note_folders[note] / target, source / target):
             path = path.resolve()
             if path in candidates:
                 return path
@@ -81,11 +83,14 @@ def export(source, project=ROOT):
 
     # Complete the export before replacing anything, so broken references retain the last good preview.
     with tempfile.TemporaryDirectory(prefix='export-', dir=state_dir) as temporary:
-        staging = Path(temporary) / 'posts'
+        staging = Path(temporary) / 'content'
         staging.mkdir()
+        for section in sections.values():
+            (staging / section).mkdir()
+        (staging / 'archived' / '_index.md').write_text('---\ntitle: Archived\n---\n', encoding='utf-8')
         for note in notes:
             relative = note.relative_to(source).as_posix()
-            bundle = staging / note_urls[note].removeprefix('/posts/').rstrip('/')
+            bundle = staging / note_urls[note].strip('/')
             bundle.mkdir(parents=True)
             text = note.read_text(encoding='utf-8')
             metadata = ''
@@ -104,25 +109,28 @@ def export(source, project=ROOT):
                 stamp = date_match.group(1).split(' #')[0].strip().strip('\"\'')
                 date.fromisoformat(stamp[:10])
             else:
-                key = str(source / note.relative_to(published))
+                folder = note_folders[note]
+                key = str(source / note.relative_to(folder)) if folder == published else str(note)
                 if key not in dates:
                     dates[key] = datetime.fromtimestamp(note.stat().st_mtime).date().isoformat()
                 metadata += '\ndate: ' + dates[key]
 
             copied = set()
 
-            def image(target, alt='', size=''):
+            def image_url(target):
                 path = resolve(target, note)
                 if path.suffix.lower() not in IMAGE_TYPES:
                     raise ValueError(f'{relative}: unsupported image type: {target}')
-                relative_image = path.relative_to(source) if path.is_relative_to(source) else Path('vault') / path.name
-                destination = bundle / 'images' / relative_image
+                destination = bundle / 'images' / path.relative_to(source)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 if path not in copied:
                     shutil.copyfile(path, destination)
                     copied.add(path)
                     counts['images'] += 1
-                url = quote(destination.relative_to(bundle).as_posix(), safe='/')
+                return quote(destination.relative_to(bundle).as_posix(), safe='/')
+
+            def image(target, alt='', size=''):
+                url = image_url(target)
                 dimensions = re.fullmatch(r'\s*(\d+)(?:\s*x\s*(\d+))?\s*', size)
                 if size and not dimensions:
                     raise ValueError(f'{relative}: unsupported image size: {size!r}')
@@ -131,8 +139,19 @@ def export(source, project=ROOT):
                     attrs = f' width="{int(dimensions[1])}"'
                     if dimensions[2]:
                         attrs += f' height="{int(dimensions[2])}"'
-                label = alt or path.stem
+                label = alt or Path(unquote(target)).stem
                 return f'<img src="{url}" alt="{html.escape(label, quote=True)}"{attrs} loading="lazy" decoding="async">'
+
+            def html_image(match):
+                tag = match[0]
+                attribute = re.search(r'\ssrc\s*=\s*([\"\'])(.*?)\1', tag, re.I | re.S)
+                if attribute is None:
+                    raise ValueError(f'{relative}: HTML images must use a quoted src attribute')
+                target = html.unescape(attribute[2])
+                if urlsplit(target).scheme or target.startswith('//'):
+                    return tag
+                url = image_url(target)
+                return tag[:attribute.start(2)] + url + tag[attribute.end(2):]
 
             def wiki_image(match):
                 parts = match[1].split('|', 1)
@@ -169,6 +188,7 @@ def export(source, project=ROOT):
                 return f'\x00CODE{len(protected) - 1}\x00'
 
             text = re.sub(code_pattern, protect, text, flags=re.M | re.S)
+            text = re.sub(r'<img(?=\s|>)[^>]*>', html_image, text, flags=re.I)
             text = re.sub(r'!\[\[([^\]\n]+)\]\]', wiki_image, text)
             text = re.sub(r'!\[([^\]\n]*)\]\((<[^>]+>|[^)\n]+)\)', markdown_image, text)
             text = re.sub(r'(?<!!)\[\[([^\]\n]+)\]\]', wiki_link, text)
@@ -181,15 +201,16 @@ def export(source, project=ROOT):
 
         content = project / 'content'
         content.mkdir(exist_ok=True)
-        previous = state_dir / 'previous-posts'
-        if previous.exists():
-            shutil.rmtree(previous)
-        output = content / 'posts'
-        if output.exists():
-            output.rename(previous)
-        staging.rename(output)
-        if previous.exists():
-            shutil.rmtree(previous)
+        for section in sections.values():
+            previous = state_dir / ('previous-' + section)
+            if previous.exists():
+                shutil.rmtree(previous)
+            output = content / section
+            if output.exists():
+                output.rename(previous)
+            (staging / section).rename(output)
+            if previous.exists():
+                shutil.rmtree(previous)
         dates_path.write_text(json.dumps(dates, indent=2) + '\n')
     print(f'Exported {counts["posts"]} posts and {counts["images"]} image references from {source}', flush=True)
     return counts
@@ -239,8 +260,8 @@ def push_posts(project=ROOT):
                             check=True, capture_output=True, text=True).stdout
     if staged:
         raise ValueError('There are already staged changes. Commit or unstage them before running sync-blog.')
-    subprocess.run(['git', 'add', '-A', '--', 'content/posts'], cwd=project, check=True)
-    changed = subprocess.run(['git', 'diff', '--cached', '--name-only', '--', 'content/posts'],
+    subprocess.run(['git', 'add', '-A', '--', 'content/posts', 'content/archived'], cwd=project, check=True)
+    changed = subprocess.run(['git', 'diff', '--cached', '--name-only', '--', 'content/posts', 'content/archived'],
                              cwd=project, check=True, capture_output=True, text=True).stdout
     if changed:
         subprocess.run(['git', 'commit', '-m', 'Update blog posts'], cwd=project, check=True)
@@ -253,7 +274,8 @@ def push_posts(project=ROOT):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['setup', 'export', 'serve', 'build', 'sync'])
-    parser.add_argument('--source', type=Path, default=Path(os.environ.get('OBSIDIAN_BLOG_SOURCE', str(DEFAULT_SOURCE))))
+    parser.add_argument('--source', type=Path, default=Path(os.environ.get('OBSIDIAN_BLOG_SOURCE', str(DEFAULT_SOURCE))),
+                        help='Blog folder containing published/, archived/, and img/ (default: %(default)s)')
     parser.add_argument('--port', type=int, default=1313)
     parser.add_argument('--base-url', help='Public website URL (for build or sync)')
     args = parser.parse_args()
